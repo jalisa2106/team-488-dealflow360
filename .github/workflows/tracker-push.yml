@@ -1,0 +1,40 @@
+name: tracker-on-push
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: repo-tracker
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Update README and push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEARTBEAT: ${{ vars.TRACKER_HEARTBEAT || 'true' }}
+          NAME: ${{ github.actor }}
+          EMAIL: ${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com
+        run: |
+          git config user.name  "$NAME"
+          git config user.email "$EMAIL"
+          for attempt in 1 2 3; do
+            git fetch origin "$GITHUB_REF_NAME"
+            git reset --hard "origin/$GITHUB_REF_NAME"
+            python3 scripts/tracker.py
+            git add README.md
+            git diff --cached --quiet && exit 0
+            git commit -m "chore(tracker): update README [skip ci]"
+            git push origin "HEAD:$GITHUB_REF_NAME" && exit 0
+          done
+          exit 1
