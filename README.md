@@ -167,4 +167,28 @@ Dealflow360 is proudly built by **Team 488**.
 *README automatically generated for Dealflow360.*
 
 <!--TRACKER_START-->
+### Project snapshot
+
+**Total commits:** 38
+
+**Contributors:** Swayam Patel (20) · Jalisa Malik (13) · trupal286 (5)
+
+**Languages:** TypeScript 92.8% · TSQL 4.7% · CSS 2.3% · JavaScript 0.2%
+
+### Latest commits
+
+| Commit | Message | Author | Date |
+|---|---|---|---|
+| [`44e4878`](https://github.com/jalisa2106/team-488-dealflow360/commit/44e4878aed6fac1379bc312150cdf521a09929a9) | ci: add README tracker | Jalisa Malik | 2026-12-27 |
+| [`17aa131`](https://github.com/jalisa2106/team-488-dealflow360/commit/17aa13178c0704b8ff90077e54d9f03bc9387e2a) | chore: update gitignore for next builds, static files, test scripts, and | trupal286 | 2026-09-06 |
+| [`d7eee62`](https://github.com/jalisa2106/team-488-dealflow360/commit/d7eee62c7932fcbc7d2b07915582a31d4de44ee4) | Add README for Dealflow360 project | Trupal | 2026-09-06 |
+| [`927c97a`](https://github.com/jalisa2106/team-488-dealflow360/commit/927c97a71aa024f5811550308cc12db9d07c766d) | feat: complete deal health filters & groupby, invoice CSV export & summa | Swayam Patel | 2026-09-06 |
+| [`87803a8`](https://github.com/jalisa2106/team-488-dealflow360/commit/87803a8359bb2f9f4e450968318699664543d679) | fix(seed): add explicit typing for namedCustomers in seed script | Swayam Patel | 2026-09-06 |
+| [`0e13e27`](https://github.com/jalisa2106/team-488-dealflow360/commit/0e13e27329348791f46c57ec2052e16764bf14b4) | fix: customer onboarding layout and seed script | Swayam Patel | 2026-09-06 |
+| [`45cf901`](https://github.com/jalisa2106/team-488-dealflow360/commit/45cf901d3b11d1d7fdbf0b19c13bfddc27f26133) | Fix product bulk action API payload and cleanup markdown files | Swayam Patel | 2026-09-06 |
+| [`fc5c634`](https://github.com/jalisa2106/team-488-dealflow360/commit/fc5c6344fc579f2a1b6be8895c35ba106ad2816f) | Refactor top navigation and implement bulk actions | Swayam Patel | 2026-09-06 |
+| [`b705004`](https://github.com/jalisa2106/team-488-dealflow360/commit/b70500429227658972664684fa9e4692196b2094) | feat: complete subscription fixes, invoices bulk actions and toolbar sta | Swayam Patel | 2026-09-06 |
+| [`f8a0106`](https://github.com/jalisa2106/team-488-dealflow360/commit/f8a010608a76ee808900aafacde5dd0669579b3a) | feat: implemented portal customer profile & password update APIs; feat:  | Swayam Patel | 2026-09-06 |
+
+<sub>Tracker last ran: 27 Dec 2026, 04:29 PM IST</sub>
 <!--TRACKER_END-->
