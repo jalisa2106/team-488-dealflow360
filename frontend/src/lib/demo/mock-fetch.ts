@@ -3,7 +3,7 @@ import { getAllDemoUsers, getDemoUser, registerDemoUser, setDemoUser } from "./d
 import { getDemoDb, makeId, recalcQuoteTotals, saveDemoDb } from "./mock-store";
 
 const delay = (ms?: number) =>
-  new Promise((resolve) => setTimeout(resolve, ms ?? 120 + Math.floor(Math.random() * 140)));
+  new Promise((resolve) => setTimeout(resolve, ms ?? 100 + Math.floor(Math.random() * 120)));
 
 function jsonRes(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -34,7 +34,6 @@ function normalizeApiPath(rawUrl: string): URL | null {
   }
   if (url.origin !== window.location.origin) return null;
 
-  // Strip basePath if present (e.g. /team-488-dealflow360/api/...)
   const idx = url.pathname.indexOf("/api/");
   if (idx === -1) return null;
   const clean = new URL(url.toString());
@@ -42,8 +41,235 @@ function normalizeApiPath(rawUrl: string): URL | null {
   return clean;
 }
 
+// ── Hydrators (guarantee exact Prisma-compatible shapes even for old cached localStorage) ──
+
+function hydrateProduct(p: any, db: ReturnType<typeof getDemoDb>) {
+  if (!p) return p;
+  const categoryObj =
+    p.category && typeof p.category === "object"
+      ? p.category
+      : db.productCategories.find((c) => c.name === p.category || c.id === p.categoryId) || {
+          id: p.categoryId || "cat_saas",
+          name: typeof p.category === "string" ? p.category : "Uncategorized",
+        };
+  const inventories = Array.isArray(p.inventories)
+    ? p.inventories
+    : db.warehouses
+        .flatMap((w) => (w.inventory || []).filter((i: any) => i.productId === p.id).map((i: any) => ({ ...i, warehouse: { id: w.id, name: w.name } })));
+  const variants = (p.variants || []).map((v: any) => ({
+    id: v.id,
+    attributeName: v.attributeName || "Edition",
+    value: v.value || v.name || "Standard",
+    extraPrice: Number(v.extraPrice ?? v.priceDelta ?? 0),
+    priceDelta: Number(v.priceDelta ?? v.extraPrice ?? 0),
+    sku: v.sku || null,
+    name: v.name || v.value || "Standard",
+  }));
+
+  return {
+    ...p,
+    categoryId: categoryObj.id,
+    category: categoryObj,
+    basePrice: Number(p.basePrice ?? p.unitPrice ?? 0),
+    unitPrice: Number(p.unitPrice ?? p.basePrice ?? 0),
+    costPrice: Number(p.costPrice ?? p.cost ?? 0),
+    unit: p.unit || (categoryObj.name === "Edge Hardware" ? "unit" : categoryObj.name === "SaaS Platform" ? "seat" : "pack"),
+    taxPercent: Number(p.taxPercent ?? 8),
+    type: p.type || (categoryObj.name === "SaaS Platform" ? "SUBSCRIPTION" : "ONE_TIME"),
+    active: p.active !== false,
+    inventories,
+    variants,
+  };
+}
+
+function hydrateQuote(q: any, db: ReturnType<typeof getDemoDb>) {
+  if (!q) return q;
+  const rawLines = Array.isArray(q.quoteLines) && q.quoteLines.length > 0 ? q.quoteLines : q.items || [];
+  const quoteLines = rawLines.map((l: any, idx: number) => {
+    const prod = hydrateProduct(db.products.find((p) => p.id === l.productId) || l.product || db.products[0], db);
+    const qty = Number(l.quantity ?? l.qty ?? 1);
+    const unitPrice = Number(l.unitPrice ?? l.price ?? prod?.basePrice ?? 0);
+    const discountPercent = Number(l.discountPercent ?? l.discountPct ?? q.discountPct ?? 0);
+    return {
+      ...l,
+      id: l.id || `ql_${idx + 1}`,
+      productId: l.productId || prod?.id,
+      product: prod,
+      name: l.name || prod?.name || "Line Item",
+      sku: l.sku || prod?.sku || "SKU",
+      quantity: qty,
+      unitPrice,
+      discountPercent,
+      discountPct: discountPercent,
+      total: Number(l.total ?? Math.round(qty * unitPrice * (1 - discountPercent / 100) * 100) / 100),
+    };
+  });
+
+  const cust = q.customer || db.customers.find((c) => c.id === q.customerId) || db.customers[0];
+  const tierObj =
+    cust?.tier && typeof cust.tier === "object"
+      ? cust.tier
+      : { id: "tier_std", name: typeof cust?.tier === "string" ? cust.tier : "ENTERPRISE" };
+
+  const approvalRequests = db.approvals
+    .filter((a) => a.quoteId === q.id)
+    .map((a) => ({
+      ...a,
+      role: a.role || a.approverRole || "SALES_MANAGER",
+      approverRole: a.approverRole || a.role || "SALES_MANAGER",
+    }));
+
+  return {
+    ...q,
+    customer: { ...cust, tier: tierObj },
+    salesRep: q.salesRep || db.users.find((u) => u.id === q.salesRepId) || DEMO_USERS.SALES_REP,
+    quoteLines,
+    items: quoteLines,
+    approvalRequests,
+    subtotal: Number(q.subtotal ?? 0),
+    total: Number(q.total ?? 0),
+    discountPct: Number(q.discountPct ?? 0),
+    taxAmount: Number(q.taxAmount ?? 0),
+    marginPct: Number(q.marginPct ?? 62),
+    riskScore: Number(q.riskScore ?? 25),
+    riskLevel: q.riskLevel || "LOW",
+  };
+}
+
+function hydrateOrder(o: any, db: ReturnType<typeof getDemoDb>) {
+  if (!o) return o;
+  const quote = hydrateQuote(db.quotes.find((q) => q.id === o.quoteId) || o.quote || db.quotes[0], db);
+  const totalQty = (quote?.quoteLines || []).reduce((s: number, l: any) => s + Number(l.quantity || 0), 0) || 1;
+  const wh0 = db.warehouses[0] || { id: "wh_west", name: "San Jose West Hub" };
+  const wh1 = db.warehouses[1] || wh0;
+
+  const fulfillmentAllocations =
+    Array.isArray(o.fulfillmentAllocations) && o.fulfillmentAllocations.length > 0
+      ? o.fulfillmentAllocations.map((a: any) => ({
+          ...a,
+          warehouse: a.warehouse || db.warehouses.find((w) => w.id === a.warehouseId) || wh0,
+          quantity: Number(a.quantity ?? 0),
+          shippingCost: Number(a.shippingCost ?? 0),
+        }))
+      : [
+          {
+            id: `alloc_${o.id}_1`,
+            warehouseId: wh0.id,
+            warehouse: { id: wh0.id, name: wh0.name },
+            quantity: Math.max(1, Math.ceil(totalQty * 0.6)),
+            shippingCost: 145,
+          },
+          ...(totalQty > 1
+            ? [
+                {
+                  id: `alloc_${o.id}_2`,
+                  warehouseId: wh1.id,
+                  warehouse: { id: wh1.id, name: wh1.name },
+                  quantity: Math.max(0, totalQty - Math.ceil(totalQty * 0.6)),
+                  shippingCost: 190,
+                },
+              ]
+            : []),
+        ];
+
+  const invoices = db.invoices
+    .filter((i) => i.orderId === o.id || i.quoteId === o.quoteId)
+    .map((i) => ({ id: i.id, invoiceNumber: i.invoiceNumber, amount: Number(i.amount ?? i.total ?? 0), status: i.status }));
+
+  return {
+    ...o,
+    quote,
+    customer: quote?.customer || o.customer,
+    fulfillmentAllocations,
+    invoices,
+  };
+}
+
+function hydrateApproval(a: any, db: ReturnType<typeof getDemoDb>) {
+  if (!a) return a;
+  const quote = hydrateQuote(db.quotes.find((q) => q.id === a.quoteId) || a.quote, db);
+  return {
+    ...a,
+    role: a.role || a.approverRole || "SALES_MANAGER",
+    approverRole: a.approverRole || a.role || "SALES_MANAGER",
+    quote,
+  };
+}
+
+function hydrateInvoice(inv: any, db: ReturnType<typeof getDemoDb>) {
+  if (!inv) return inv;
+  const linkedOrder = db.orders.find((o) => o.id === inv.orderId || o.quoteId === inv.quoteId);
+  const quote = hydrateQuote(db.quotes.find((q) => q.id === inv.quoteId) || linkedOrder?.quote || db.quotes[0], db);
+  const amount = Number(inv.amount ?? inv.total ?? 0);
+  const payments = Array.isArray(inv.payments)
+    ? inv.payments
+    : inv.status === "PAID"
+    ? [{ id: `pay_${inv.id}`, amount, method: "BANK_TRANSFER", recordedAt: inv.paidAt || inv.createdAt }]
+    : [];
+
+  return {
+    ...inv,
+    amount,
+    total: amount,
+    type: inv.type || "STANDARD",
+    createdAt: inv.createdAt || inv.issuedAt || new Date().toISOString(),
+    payments,
+    order: {
+      id: linkedOrder?.id || "ord_demo",
+      orderNumber: linkedOrder?.orderNumber || "SO-2026-2001",
+      quote,
+    },
+    items: inv.items || quote?.quoteLines || [],
+  };
+}
+
+function hydrateSubscription(sub: any, db: ReturnType<typeof getDemoDb>) {
+  if (!sub) return sub;
+  const plan = sub.subscriptionPlan || sub.plan || db.subscriptionPlans[0];
+  const price = Number(plan?.price ?? sub.amount ?? 0);
+  const linkedOrder = db.orders[0];
+  const invoices = db.invoices.slice(0, 2).map((i) => ({
+    id: i.id,
+    invoiceNumber: i.invoiceNumber,
+    amount: Number(i.amount ?? i.total ?? 0),
+    status: i.status,
+  }));
+
+  return {
+    ...sub,
+    quantity: Number(sub.quantity ?? 1),
+    startedAt: sub.startedAt || sub.startDate || new Date().toISOString(),
+    subscriptionPlan: {
+      id: plan?.id || "plan_growth",
+      name: plan?.name || "Growth Annual",
+      frequency: plan?.frequency || plan?.billingCycle || sub.billingCycle || "ANNUAL",
+      price,
+    },
+    order: sub.order || {
+      orderNumber: linkedOrder?.orderNumber || "SO-2026-2001",
+      invoices,
+    },
+    billingSchedules:
+      Array.isArray(sub.billingSchedules) && sub.billingSchedules.length > 0
+        ? sub.billingSchedules
+        : [
+            {
+              billingDate: sub.nextBillingDate || new Date(Date.now() + 30 * 86400000).toISOString(),
+              amount: price,
+              status: sub.status === "CANCELLED" ? "CANCELLED" : "PENDING",
+            },
+            {
+              billingDate: sub.startDate || new Date(Date.now() - 30 * 86400000).toISOString(),
+              amount: price,
+              status: "PAID",
+            },
+          ],
+  };
+}
+
 function buildDealHealthResults(db: ReturnType<typeof getDemoDb>) {
-  return db.quotes.map((q: any) => {
+  return db.quotes.map((rawQ: any) => {
+    const q = hydrateQuote(rawQ, db);
     const reasons: Array<{ signal: string; severity: string; message: string; points: number; code: string }> = [];
     const daysSinceUpdate = Math.floor((Date.now() - new Date(q.updatedAt).getTime()) / 86400000);
 
@@ -147,6 +373,24 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
   if (path === "/api/price-lists" && method === "GET") {
     return jsonRes({ success: true, data: db.priceLists, priceLists: db.priceLists });
   }
+  if (path === "/api/price-lists" && method === "POST") {
+    const created = {
+      id: makeId("pl"),
+      name: body.name || "Custom Price List",
+      currency: body.currency || "USD",
+      multiplier: Number(body.multiplier || 1),
+      isDefault: Boolean(body.isDefault),
+    };
+    db.priceLists.push(created);
+    saveDemoDb(db);
+    return jsonRes({ success: true, data: created, ...created }, 201);
+  }
+  const plMatch = path.match(/^\/api\/price-lists\/([^/]+)$/);
+  if (plMatch && method === "DELETE") {
+    db.priceLists = db.priceLists.filter((pl) => pl.id !== plMatch[1]);
+    saveDemoDb(db);
+    return jsonRes({ success: true });
+  }
 
   // ── CUSTOMERS ──────────────────────────────────────────────────────────────
   if (path === "/api/customers" && method === "GET") {
@@ -184,17 +428,26 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
 
   // ── PRODUCTS & VARIANTS ───────────────────────────────────────────────────
   if (path === "/api/products" && method === "GET") {
-    return jsonRes({ success: true, data: db.products, products: db.products });
+    const hydrated = db.products.map((p) => hydrateProduct(p, db));
+    return jsonRes({ success: true, data: hydrated, products: hydrated });
   }
   if (path === "/api/products" && method === "POST") {
-    const created = { id: makeId("prod"), variants: [], active: true, stock: 100, ...body };
+    const created = hydrateProduct({ id: makeId("prod"), variants: [], active: true, stock: 100, ...body }, db);
     db.products.unshift(created);
     saveDemoDb(db);
     return jsonRes({ success: true, data: created, product: created }, 201);
   }
-  if (path === "/api/products/bulk" && method === "POST") {
+  if (path === "/api/products/bulk" && (method === "PATCH" || method === "POST")) {
+    if (Array.isArray(body.ids)) {
+      const active = body.action === "activate";
+      db.products.forEach((p) => {
+        if (body.ids.includes(p.id)) p.active = active;
+      });
+      saveDemoDb(db);
+      return jsonRes({ success: true, data: { count: body.ids.length } });
+    }
     const rows = Array.isArray(body.products) ? body.products : Array.isArray(body) ? body : [];
-    const created = rows.map((r: any) => ({ id: makeId("prod"), variants: [], active: true, ...r }));
+    const created = rows.map((r: any) => hydrateProduct({ id: makeId("prod"), variants: [], active: true, ...r }, db));
     db.products.unshift(...created);
     saveDemoDb(db);
     return jsonRes({ success: true, data: { count: created.length, products: created }, count: created.length });
@@ -212,9 +465,20 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
   if (prodVarMatch) {
     const prod = db.products.find((p) => p.id === prodVarMatch[1]);
     if (!prod) return jsonRes({ success: false, error: "Product not found" }, 404);
-    if (method === "GET") return jsonRes({ success: true, data: prod.variants || [], variants: prod.variants || [] });
+    if (method === "GET") {
+      const hydrated = hydrateProduct(prod, db);
+      return jsonRes({ success: true, data: hydrated.variants, variants: hydrated.variants });
+    }
     if (method === "POST") {
-      const variant = { id: makeId("var"), ...body, price: Number(body.price ?? (prod.unitPrice + Number(body.priceDelta || 0))) };
+      const variant = {
+        id: makeId("var"),
+        attributeName: body.attributeName || "Edition",
+        value: body.value || "Custom",
+        extraPrice: Number(body.extraPrice ?? body.priceDelta ?? 0),
+        priceDelta: Number(body.extraPrice ?? body.priceDelta ?? 0),
+        sku: body.sku || null,
+        name: body.value || "Custom",
+      };
       prod.variants = [...(prod.variants || []), variant];
       saveDemoDb(db);
       return jsonRes({ success: true, data: variant, variant }, 201);
@@ -224,11 +488,14 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
   if (prodMatch) {
     const idx = db.products.findIndex((p) => p.id === prodMatch[1]);
     if (idx === -1) return jsonRes({ success: false, error: "Product not found" }, 404);
-    if (method === "GET") return jsonRes({ success: true, data: db.products[idx], product: db.products[idx] });
+    if (method === "GET") {
+      const p = hydrateProduct(db.products[idx], db);
+      return jsonRes({ success: true, data: p, product: p });
+    }
     if (method === "PATCH" || method === "PUT") {
       db.products[idx] = { ...db.products[idx], ...body };
       saveDemoDb(db);
-      return jsonRes({ success: true, data: db.products[idx] });
+      return jsonRes({ success: true, data: hydrateProduct(db.products[idx], db) });
     }
     if (method === "DELETE") {
       db.products.splice(idx, 1);
@@ -239,7 +506,7 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
 
   // ── QUOTES ─────────────────────────────────────────────────────────────────
   if (path === "/api/quotes" && method === "GET") {
-    let rows = [...db.quotes];
+    let rows = db.quotes.map((q) => hydrateQuote(q, db));
     const search = (params.get("search") || "").trim().toLowerCase();
     const statusParam = params.get("status");
     if (search) {
@@ -259,9 +526,15 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
   if (path === "/api/quotes" && method === "POST") {
     const customer = db.customers.find((c) => c.id === body.customerId) || db.customers[0];
     const user = getDemoUser() || DEMO_USERS.SALES_REP;
-    const rawItems = Array.isArray(body.items) ? body.items : Array.isArray(body.lineItems) ? body.lineItems : [];
+    const rawItems = Array.isArray(body.lines)
+      ? body.lines
+      : Array.isArray(body.items)
+      ? body.items
+      : Array.isArray(body.lineItems)
+      ? body.lineItems
+      : [];
     const items = rawItems.map((it: any) => {
-      const prod = db.products.find((p) => p.id === it.productId) || db.products[0];
+      const prod = hydrateProduct(db.products.find((p) => p.id === it.productId) || db.products[0], db);
       return {
         id: makeId("qi"),
         productId: prod?.id || it.productId,
@@ -269,8 +542,9 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
         name: it.name || prod?.name || "Custom Item",
         sku: it.sku || prod?.sku || "CUSTOM",
         quantity: Number(it.quantity || 1),
-        unitPrice: Number(it.unitPrice ?? prod?.unitPrice ?? 1000),
-        discountPct: Number(it.discountPct ?? body.discountPct ?? 0),
+        unitPrice: Number(it.unitPrice ?? prod?.basePrice ?? 1000),
+        discountPct: Number(it.discountPercent ?? it.discountPct ?? body.discountPct ?? 0),
+        discountPercent: Number(it.discountPercent ?? it.discountPct ?? body.discountPct ?? 0),
       };
     });
     const newQuote = recalcQuoteTotals({
@@ -288,6 +562,7 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       items,
+      quoteLines: items,
     });
     db.quotes.unshift(newQuote);
     db.auditLogs.unshift({
@@ -299,7 +574,8 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
       createdAt: new Date().toISOString(),
     });
     saveDemoDb(db);
-    return jsonRes({ success: true, data: newQuote, quote: newQuote, id: newQuote.id }, 201);
+    const hydrated = hydrateQuote(newQuote, db);
+    return jsonRes({ success: true, ...hydrated, data: hydrated, quote: hydrated }, 201);
   }
 
   const quoteActionMatch = path.match(/^\/api\/quotes\/([^/]+)\/(evaluate|submit|confirm|upsell|audit|negotiate)$/);
@@ -311,20 +587,19 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
     if (action === "evaluate") {
       recalcQuoteTotals(quote);
       saveDemoDb(db);
+      const hydrated = hydrateQuote(quote, db);
+      const approvalRequired = hydrated.discountPct >= 10;
       return jsonRes({
-        success: true,
-        data: {
-          quote,
-          requiresApproval: quote.discountPct >= 10,
-          approvalReason: quote.discountPct >= 10 ? `Discount (${quote.discountPct}%) exceeds auto-approval threshold.` : null,
-          marginPct: quote.marginPct,
-          riskScore: quote.riskScore,
-          riskLevel: quote.riskLevel,
-        },
-        requiresApproval: quote.discountPct >= 10,
-        marginPct: quote.marginPct,
-        riskScore: quote.riskScore,
-        riskLevel: quote.riskLevel,
+        approvalRequired,
+        requiresApproval: approvalRequired,
+        approvalReason: approvalRequired ? `Discount (${hydrated.discountPct}%) exceeds 10% auto-approval threshold.` : null,
+        marginPct: hydrated.marginPct,
+        marginPercent: hydrated.marginPct,
+        riskScore: hydrated.riskScore,
+        riskLevel: hydrated.riskLevel,
+        healthLevel: hydrated.healthLevel,
+        quote: hydrated,
+        reasons: approvalRequired ? [`Discount (${hydrated.discountPct}%) requires manager approval`] : [],
       });
     }
     if (action === "submit") {
@@ -335,8 +610,8 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
         db.approvals.unshift({
           id: makeId("app"),
           quoteId: quote.id,
-          quote,
           approverRole: quote.discountPct >= 15 ? "FINANCE" : "SALES_MANAGER",
+          role: quote.discountPct >= 15 ? "FINANCE" : "SALES_MANAGER",
           status: "PENDING",
           requestedDiscountPct: quote.discountPct,
           reason: `Submitted for approval (${quote.discountPct}% discount).`,
@@ -347,7 +622,7 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
         });
       }
       saveDemoDb(db);
-      return jsonRes({ success: true, data: quote, quote });
+      return jsonRes(hydrateQuote(quote, db));
     }
     if (action === "confirm") {
       quote.status = "CONFIRMED";
@@ -356,7 +631,6 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
         id: makeId("ord"),
         orderNumber: `SO-2026-${2003 + db.orders.length}`,
         quoteId: quote.id,
-        quote,
         customerId: quote.customerId,
         customer: quote.customer,
         status: "PENDING_FULFILLMENT",
@@ -370,36 +644,34 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
       };
       db.orders.unshift(order);
       saveDemoDb(db);
-      return jsonRes({ success: true, data: { quote, order }, quote, order });
+      return jsonRes({ success: true, quote: hydrateQuote(quote, db), order: hydrateOrder(order, db) });
     }
     if (action === "upsell") {
-      const suggestions = db.upsellRules
+      const recommendations = db.upsellRules
         .filter((r) => r.active)
         .map((r) => {
-          const prod = db.products.find((p) => p.id === r.suggestedProductId);
+          const prod = hydrateProduct(db.products.find((p) => p.id === r.suggestedProductId), db);
           return prod
             ? {
-                id: r.id,
                 productId: prod.id,
-                product: prod,
-                name: prod.name,
-                unitPrice: prod.unitPrice,
-                discountOfferPct: r.discountOfferPct,
+                productName: prod.name,
                 reason: r.reason,
+                basePrice: prod.basePrice,
+                discountOfferPct: r.discountOfferPct,
               }
             : null;
         })
         .filter(Boolean);
-      return jsonRes({ success: true, data: suggestions, suggestions, recommendations: suggestions });
+      return jsonRes({ recommendations, suggestions: recommendations, data: recommendations });
     }
     if (action === "audit") {
       const logs = db.auditLogs.filter((l) => l.quoteId === quote.id);
-      return jsonRes({ success: true, data: logs, logs, auditLogs: logs });
+      return jsonRes({ success: true, logs, auditLogs: logs, data: logs });
     }
     if (action === "negotiate") {
       let neg = db.negotiations.find((n) => n.quoteId === quote.id);
       if (!neg) {
-        neg = { id: makeId("neg"), quoteId: quote.id, quote, customerId: quote.customerId, status: "OPEN", createdAt: new Date().toISOString(), messages: [] };
+        neg = { id: makeId("neg"), quoteId: quote.id, customerId: quote.customerId, status: "OPEN", createdAt: new Date().toISOString(), messages: [] };
         db.negotiations.unshift(neg);
       }
       const user = getDemoUser();
@@ -414,7 +686,7 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
       quote.status = "UNDER_NEGOTIATION";
       quote.updatedAt = new Date().toISOString();
       saveDemoDb(db);
-      return jsonRes({ success: true, data: { message: msg, quote }, negotiation: neg });
+      return jsonRes({ success: true, message: msg, negotiation: neg });
     }
   }
 
@@ -422,13 +694,36 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
   if (quoteMatch) {
     const idx = db.quotes.findIndex((q) => q.id === quoteMatch[1]);
     if (idx === -1) return jsonRes({ success: false, error: "Quote not found" }, 404);
-    if (method === "GET") return jsonRes({ success: true, data: db.quotes[idx], quote: db.quotes[idx] });
+    if (method === "GET") {
+      // Return quote object directly so `data.quoteLines` works everywhere
+      return jsonRes(hydrateQuote(db.quotes[idx], db));
+    }
     if (method === "PATCH" || method === "PUT") {
-      const updated = { ...db.quotes[idx], ...body };
-      recalcQuoteTotals(updated);
-      db.quotes[idx] = updated;
+      const q = db.quotes[idx];
+      if (Array.isArray(body.lines)) {
+        const mapped = body.lines.map((l: any) => {
+          const prod = hydrateProduct(db.products.find((p) => p.id === l.productId) || db.products[0], db);
+          return {
+            id: makeId("qi"),
+            productId: prod?.id || l.productId,
+            product: prod,
+            name: prod?.name || "Line Item",
+            sku: prod?.sku || "SKU",
+            quantity: Number(l.quantity ?? l.qty ?? 1),
+            unitPrice: Number(l.unitPrice ?? prod?.basePrice ?? 1000),
+            discountPct: Number(l.discountPercent ?? l.discountPct ?? 0),
+            discountPercent: Number(l.discountPercent ?? l.discountPct ?? 0),
+          };
+        });
+        q.items = mapped;
+        q.quoteLines = mapped;
+      } else {
+        Object.assign(q, body);
+      }
+      recalcQuoteTotals(q);
+      q.quoteLines = q.items;
       saveDemoDb(db);
-      return jsonRes({ success: true, data: updated, quote: updated });
+      return jsonRes(hydrateQuote(q, db));
     }
     if (method === "DELETE") {
       db.quotes.splice(idx, 1);
@@ -439,32 +734,33 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
 
   // ── APPROVALS ──────────────────────────────────────────────────────────────
   if (path === "/api/approvals" && method === "GET") {
-    const pendingCount = db.approvals.filter((a) => a.status === "PENDING").length;
-    return jsonRes({ success: true, data: { approvals: db.approvals, pendingApprovalsCount: pendingCount }, approvals: db.approvals });
+    const approvals = db.approvals.map((a) => hydrateApproval(a, db));
+    const pendingCount = approvals.filter((a) => a.status === "PENDING").length;
+    return jsonRes({ success: true, data: { approvals, pendingApprovalsCount: pendingCount }, approvals });
   }
   const approvalMatch = path.match(/^\/api\/approvals\/([^/]+)$/);
   if (approvalMatch) {
     const app = db.approvals.find((a) => a.id === approvalMatch[1] || a.quoteId === approvalMatch[1]);
     if (!app) return jsonRes({ success: false, error: "Approval not found" }, 404);
-    if (method === "GET") return jsonRes({ success: true, data: app, approval: app });
+    if (method === "GET") return jsonRes(hydrateApproval(app, db));
     if (method === "POST" || method === "PATCH") {
-      const decision = String(body.action || body.status || body.decision || "APPROVED").toUpperCase();
-      app.status = decision.includes("REJECT") ? "REJECTED" : "APPROVED";
+      const decision = String(body.action || body.status || body.decision || "APPROVE").toUpperCase();
+      app.status = decision.includes("REJECT") ? "REJECTED" : decision.includes("RETURN") ? "RETURNED" : "APPROVED";
       app.comment = body.comment || body.reason || "";
       app.updatedAt = new Date().toISOString();
       const q = db.quotes.find((qt) => qt.id === app.quoteId);
       if (q) {
-        q.status = app.status;
+        q.status = app.status === "RETURNED" ? "DRAFT" : app.status;
         q.updatedAt = new Date().toISOString();
       }
       saveDemoDb(db);
-      return jsonRes({ success: true, data: app, approval: app });
+      return jsonRes(hydrateApproval(app, db));
     }
   }
 
   // ── ORDERS & FULFILLMENT ───────────────────────────────────────────────────
   if (path === "/api/orders" && method === "GET") {
-    let rows = [...db.orders];
+    let rows = db.orders.map((o) => hydrateOrder(o, db));
     const search = (params.get("search") || "").trim().toLowerCase();
     if (search) {
       rows = rows.filter(
@@ -479,20 +775,33 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
   if (orderOverrideMatch && method === "POST") {
     const order = db.orders.find((o) => o.id === orderOverrideMatch[1]);
     if (!order) return jsonRes({ success: false, error: "Order not found" }, 404);
-    order.fulfillmentStatus = body.status || "ALLOCATED";
+    if (Array.isArray(body.manualOverride)) {
+      order.fulfillmentAllocations = body.manualOverride.map((m: any, idx: number) => {
+        const wh = db.warehouses.find((w) => w.id === m.warehouseId) || db.warehouses[0];
+        return {
+          id: `alloc_${order.id}_${idx + 1}`,
+          warehouseId: wh.id,
+          warehouse: { id: wh.id, name: wh.name },
+          quantity: Number(m.allocated || 0),
+          shippingCost: Number(m.allocated || 0) * 18,
+        };
+      });
+    }
+    order.fulfillmentStatus = "ALLOCATED";
     order.status = "FULFILLING";
     order.updatedAt = new Date().toISOString();
     saveDemoDb(db);
-    return jsonRes({ success: true, data: order, order });
+    return jsonRes(hydrateOrder(order, db));
   }
   const orderMatch = path.match(/^\/api\/orders\/([^/]+)$/);
   if (orderMatch && method === "GET") {
     const order = db.orders.find((o) => o.id === orderMatch[1]);
     if (!order) return jsonRes({ success: false, error: "Order not found" }, 404);
-    return jsonRes({ success: true, data: order, order });
+    return jsonRes(hydrateOrder(order, db));
   }
   if (path === "/api/fulfillment" && method === "GET") {
-    return jsonRes({ success: true, data: db.orders, orders: db.orders, warehouses: db.warehouses });
+    const orders = db.orders.map((o) => hydrateOrder(o, db));
+    return jsonRes({ success: true, data: orders, orders, warehouses: db.warehouses });
   }
   if (path === "/api/fulfillment/bulk-allocate" && method === "POST") {
     const ids: string[] = body.orderIds || db.orders.map((o) => o.id);
@@ -509,7 +818,8 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
 
   // ── INVOICES ───────────────────────────────────────────────────────────────
   if (path === "/api/invoices" && method === "GET") {
-    return jsonRes({ success: true, data: db.invoices, invoices: db.invoices });
+    const invoices = db.invoices.map((i) => hydrateInvoice(i, db));
+    return jsonRes({ success: true, data: invoices, invoices });
   }
   if (path === "/api/invoices/generate" && method === "POST") {
     const quoteIds: string[] = body.quoteIds || (body.quoteId ? [body.quoteId] : []);
@@ -524,16 +834,19 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
           customer: q.customer,
           quoteId: q.id,
           status: "ISSUED",
+          type: "STANDARD",
           subtotal: q.subtotal,
           taxAmount: q.taxAmount,
           total: q.total,
+          amount: q.total,
           dueDate: new Date(Date.now() + 30 * 86400000).toISOString(),
           issuedAt: new Date().toISOString(),
           createdAt: new Date().toISOString(),
+          payments: [],
           items: q.items,
         };
         db.invoices.unshift(inv);
-        created.push(inv);
+        created.push(hydrateInvoice(inv, db));
       }
     });
     saveDemoDb(db);
@@ -555,12 +868,29 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
   if (invoiceMatch) {
     const inv = db.invoices.find((i) => i.id === invoiceMatch[1]);
     if (!inv) return jsonRes({ success: false, error: "Invoice not found" }, 404);
-    if (method === "GET") return jsonRes({ success: true, data: inv, invoice: inv });
-    if (method === "PATCH" || method === "PUT") {
-      Object.assign(inv, body);
-      if (inv.status === "PAID" && !inv.paidAt) inv.paidAt = new Date().toISOString();
+    if (method === "GET") {
+      const hydrated = hydrateInvoice(inv, db);
+      return jsonRes({ success: true, data: hydrated, invoice: hydrated });
+    }
+    if (method === "POST" || method === "PATCH" || method === "PUT") {
+      if (body.action === "MARK_PAID" || body.status === "PAID") {
+        inv.status = "PAID";
+        inv.paidAt = new Date().toISOString();
+        inv.payments = [
+          {
+            id: makeId("pay"),
+            amount: Number(inv.amount ?? inv.total ?? 0),
+            method: body.method || "BANK_TRANSFER",
+            recordedAt: inv.paidAt,
+          },
+          ...(inv.payments || []),
+        ];
+      } else {
+        Object.assign(inv, body);
+      }
       saveDemoDb(db);
-      return jsonRes({ success: true, data: inv, invoice: inv });
+      const hydrated = hydrateInvoice(inv, db);
+      return jsonRes({ success: true, data: hydrated, invoice: hydrated });
     }
   }
 
@@ -575,7 +905,8 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
     return jsonRes({ success: true, data: plan, plan }, 201);
   }
   if (path === "/api/subscriptions" && method === "GET") {
-    return jsonRes({ success: true, data: db.subscriptions, subscriptions: db.subscriptions, plans: db.subscriptionPlans });
+    const subs = db.subscriptions.map((s) => hydrateSubscription(s, db));
+    return jsonRes({ success: true, data: subs, subscriptions: subs, plans: db.subscriptionPlans });
   }
   const subCancelMatch = path.match(/^\/api\/subscriptions\/([^/]+)\/cancel$/);
   if (subCancelMatch && method === "POST") {
@@ -584,17 +915,26 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
     sub.status = "CANCELLED";
     sub.autoRenew = false;
     saveDemoDb(db);
-    return jsonRes({ success: true, data: sub, subscription: sub });
+    const hydrated = hydrateSubscription(sub, db);
+    return jsonRes({
+      success: true,
+      data: { ...hydrated, creditNote: false, proration: { creditAmount: 0 } },
+      subscription: hydrated,
+    });
   }
   const subMatch = path.match(/^\/api\/subscriptions\/([^/]+)$/);
   if (subMatch) {
     const sub = db.subscriptions.find((s) => s.id === subMatch[1]);
     if (!sub) return jsonRes({ success: false, error: "Subscription not found" }, 404);
-    if (method === "GET") return jsonRes({ success: true, data: sub, subscription: sub });
+    if (method === "GET") {
+      const hydrated = hydrateSubscription(sub, db);
+      return jsonRes({ success: true, data: hydrated, subscription: hydrated });
+    }
     if (method === "PATCH" || method === "PUT") {
       Object.assign(sub, body);
       saveDemoDb(db);
-      return jsonRes({ success: true, data: sub, subscription: sub });
+      const hydrated = hydrateSubscription(sub, db);
+      return jsonRes({ success: true, data: hydrated, subscription: hydrated });
     }
   }
 
@@ -752,7 +1092,8 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
   }
   if (path === "/api/portal/quote" && method === "GET") {
     const token = params.get("token");
-    const quote = db.quotes.find((q) => q.portalToken === token || q.id === token) || db.quotes[0];
+    const raw = db.quotes.find((q) => q.portalToken === token || q.id === token) || db.quotes[0];
+    const quote = hydrateQuote(raw, db);
     return jsonRes({ success: true, data: quote, quote });
   }
   const portalConfirmMatch = path.match(/^\/api\/portal\/quotes\/([^/]+)\/confirm$/);
@@ -763,7 +1104,8 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
       quote.updatedAt = new Date().toISOString();
       saveDemoDb(db);
     }
-    return jsonRes({ success: true, data: quote, quote, message: "Quote confirmed!" });
+    const hydrated = hydrateQuote(quote, db);
+    return jsonRes({ success: true, data: hydrated, quote: hydrated, message: "Quote confirmed!" });
   }
   const onboardMatch = path.match(/^\/api\/onboard\/([^/]+)$/);
   if (onboardMatch) {

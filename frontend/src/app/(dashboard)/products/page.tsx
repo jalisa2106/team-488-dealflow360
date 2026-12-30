@@ -16,6 +16,60 @@ export default function ProductsPage() {
   const [search, setSearch] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  // Manage Price Fields modal state
+  const [showPriceModal, setShowPriceModal] = useState(false);
+  const [priceLists, setPriceLists] = useState<any[]>([]);
+  const [newPriceList, setNewPriceList] = useState({ name: '', currency: 'USD', multiplier: '1.0' });
+  const [savingPriceList, setSavingPriceList] = useState(false);
+
+  const openPriceModal = async () => {
+    setShowPriceModal(true);
+    try {
+      const res = await fetch('/api/price-lists');
+      const data = await res.json();
+      setPriceLists(data.data || data.priceLists || []);
+    } catch {
+      toast.error('Failed to load price lists');
+    }
+  };
+
+  const handleAddPriceList = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newPriceList.name.trim()) return;
+    setSavingPriceList(true);
+    try {
+      const res = await fetch('/api/price-lists', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: newPriceList.name.trim(),
+          currency: newPriceList.currency,
+          multiplier: Number(newPriceList.multiplier || 1),
+          isDefault: false,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error('Failed to add price list');
+      setPriceLists((prev) => [...prev, data.data || data]);
+      setNewPriceList({ name: '', currency: 'USD', multiplier: '1.0' });
+      toast.success('Price list added');
+    } catch (err: unknown) {
+      toast.error((err as Error).message);
+    } finally {
+      setSavingPriceList(false);
+    }
+  };
+
+  const handleDeletePriceList = async (id: string) => {
+    try {
+      await fetch(`/api/price-lists/${id}`, { method: 'DELETE' });
+      setPriceLists((prev) => prev.filter((pl) => pl.id !== id));
+      toast.success('Price list removed');
+    } catch {
+      toast.error('Failed to remove price list');
+    }
+  };
+
   useEffect(() => {
     fetchData();
   }, []);
@@ -135,7 +189,12 @@ export default function ProductsPage() {
               <tr><td colSpan={8} style={{textAlign: 'center', padding: 20}}>No products found.</td></tr>
             ) : (
               items.map(row => (
-                <tr key={row.id} className="clickable" style={{ backgroundColor: selectedIds.has(row.id) ? 'var(--bg-subtle)' : undefined }}>
+                <tr
+                  key={row.id}
+                  className="clickable"
+                  onClick={() => router.push(`/products/${row.id}`)}
+                  style={{ cursor: 'pointer', backgroundColor: selectedIds.has(row.id) ? 'var(--bg-subtle)' : undefined }}
+                >
                   <td style={{ textAlign: 'center' }} onClick={(e) => e.stopPropagation()}>
                     <input type="checkbox" checked={selectedIds.has(row.id)} onChange={() => toggleSelection(row.id)} />
                   </td>
@@ -168,7 +227,7 @@ export default function ProductsPage() {
         </div>
         <div style={{ display: 'flex', gap: 10 }}>
           <Link href="/products/new" className="btn btn-primary">+ New Product</Link>
-          <button className="btn btn-secondary">Manage Price Fields</button>
+          <button type="button" className="btn btn-secondary" onClick={openPriceModal}>Manage Price Fields</button>
         </div>
       </div>
 
@@ -226,6 +285,111 @@ export default function ProductsPage() {
       <div className="notice" style={{ marginTop: 12 }}>
         Click a product row to open general info, variants and tier/currency price lists.
       </div>
+
+      {/* Manage Price Fields Modal */}
+      {showPriceModal && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.55)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 100,
+            padding: 16,
+          }}
+          onClick={() => setShowPriceModal(false)}
+        >
+          <div
+            className="card card-shadow-lg"
+            style={{ width: '100%', maxWidth: 640, maxHeight: '85vh', overflowY: 'auto' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+              <div>
+                <h2 className="section-title" style={{ margin: 0 }}>Manage Price Fields & Lists</h2>
+                <p style={{ fontSize: 12, color: 'var(--fg-muted)', marginTop: 2 }}>
+                  Configure currency price lists and volume multipliers applied during quoting.
+                </p>
+              </div>
+              <button type="button" className="btn btn-secondary" onClick={() => setShowPriceModal(false)}>✕</button>
+            </div>
+
+            <div className="table-wrap" style={{ marginBottom: 18 }}>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Currency</th>
+                    <th className="text-right">Multiplier</th>
+                    <th>Default</th>
+                    <th className="text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {priceLists.map((pl) => (
+                    <tr key={pl.id}>
+                      <td style={{ fontWeight: 600 }}>{pl.name}</td>
+                      <td>{pl.currency}</td>
+                      <td className="text-right">{Number(pl.multiplier || 1).toFixed(2)}×</td>
+                      <td>{pl.isDefault ? <span className="badge badge-success">Default</span> : <span className="badge badge-neutral">Optional</span>}</td>
+                      <td className="text-right">
+                        {!pl.isDefault && (
+                          <button type="button" className="btn btn-secondary" style={{ fontSize: 11, padding: '3px 8px' }} onClick={() => handleDeletePriceList(pl.id)}>
+                            Remove
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <form onSubmit={handleAddPriceList} style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr auto', gap: 8, alignItems: 'end' }}>
+              <div className="field-group">
+                <label className="field-label">New Price List Name</label>
+                <input
+                  className="input"
+                  placeholder="e.g. APAC Enterprise"
+                  value={newPriceList.name}
+                  onChange={(e) => setNewPriceList({ ...newPriceList, name: e.target.value })}
+                  required
+                />
+              </div>
+              <div className="field-group">
+                <label className="field-label">Currency</label>
+                <select
+                  className="select"
+                  value={newPriceList.currency}
+                  onChange={(e) => setNewPriceList({ ...newPriceList, currency: e.target.value })}
+                >
+                  <option value="USD">USD</option>
+                  <option value="EUR">EUR</option>
+                  <option value="GBP">GBP</option>
+                  <option value="INR">INR</option>
+                </select>
+              </div>
+              <div className="field-group">
+                <label className="field-label">Multiplier</label>
+                <input
+                  className="input"
+                  type="number"
+                  step="0.01"
+                  min="0.1"
+                  max="5"
+                  value={newPriceList.multiplier}
+                  onChange={(e) => setNewPriceList({ ...newPriceList, multiplier: e.target.value })}
+                />
+              </div>
+              <button type="submit" className="btn btn-primary" disabled={savingPriceList}>
+                {savingPriceList ? 'Adding…' : '+ Add'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -2,6 +2,7 @@
 import { useState, useEffect, use } from 'react';
 import Link from 'next/link';
 import { useToast } from '@/components/Toast';
+import { generateInvoicePdfBlob } from '@/lib/demo/pdf';
 
 export default function InvoiceDetailPage({ params }: { params: Promise<{ invoiceId: string }> }) {
   const { invoiceId } = use(params);
@@ -69,67 +70,43 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ invoic
   const handleDownloadSummary = () => {
     if (!invoice) return;
 
-    const custName = invoice.order?.quote?.customer?.companyName || 'Valued Customer';
+    const custName = invoice.order?.quote?.customer?.companyName || invoice.customer?.companyName || 'Valued Customer';
     const invNum = invoice.invoiceNumber || invoice.id;
-    const dateStr = new Date(invoice.createdAt).toLocaleDateString();
-    const dueDateStr = invoice.dueDate ? new Date(invoice.dueDate).toLocaleDateString() : 'Upon Receipt';
-    const amountStr = Number(invoice.amount || 0).toLocaleString();
+    const totalAmount = Number(invoice.amount ?? invoice.total ?? 0);
+    const isPaid = invoice.status === 'PAID';
 
-    const summaryContent = `=====================================================
-                 DEALFLOW360 INVOICE SUMMARY
-=====================================================
+    const blob = generateInvoicePdfBlob({
+      invoiceNumber: invNum,
+      status: invoice.status,
+      type: invoice.type || 'STANDARD',
+      issueDate: new Date(invoice.createdAt || invoice.issuedAt).toLocaleDateString(),
+      dueDate: invoice.dueDate ? new Date(invoice.dueDate).toLocaleDateString() : 'Upon Receipt',
+      companyName: custName,
+      orderNumber: invoice.order?.orderNumber || 'Standard Order',
+      quoteNumber: invoice.order?.quote?.quoteNumber || 'N/A',
+      salesRep: invoice.order?.quote?.salesRep?.name || 'Account Executive',
+      totalAmount,
+      amountPaid: isPaid ? totalAmount : 0,
+      balanceDue: isPaid ? 0 : totalAmount,
+      payments: invoice.payments || [],
+      items: (invoice.items || invoice.order?.quote?.items || []).map((i: any) => ({
+        name: i.name || i.product?.name || 'Line Item',
+        quantity: Number(i.quantity || 1),
+        unitPrice: Number(i.unitPrice || 0),
+        total: Number(i.total || 0),
+      })),
+    });
 
-Invoice Number:   ${invNum}
-Invoice Status:   ${invoice.status}
-Billing Type:     ${invoice.type}
-Issue Date:       ${dateStr}
-Due Date:         ${dueDateStr}
-
------------------------------------------------------
-CUSTOMER DETAILS
------------------------------------------------------
-Company:          ${custName}
-Order Reference:  ${invoice.order?.orderNumber || 'Standard Order'}
-Quotation Ref:    ${invoice.order?.quote?.quoteNumber || 'N/A'}
-Sales Rep:        ${invoice.order?.quote?.salesRep?.name || 'Account Executive'}
-
------------------------------------------------------
-FINANCIAL BREAKDOWN
------------------------------------------------------
-Total Invoice Amount:     $${amountStr}
-Amount Paid:              ${invoice.status === 'PAID' ? `$${amountStr}` : '$0.00'}
-Balance Due:              ${invoice.status === 'PAID' ? '$0.00' : `$${amountStr}`}
-
------------------------------------------------------
-PAYMENT HISTORY
------------------------------------------------------
-${
-  invoice.payments && invoice.payments.length > 0
-    ? invoice.payments
-        .map(
-          (p: any) =>
-            `- Paid $${Number(p.amount).toLocaleString()} via ${p.method} on ${new Date(p.recordedAt).toLocaleString()}`
-        )
-        .join('\n')
-    : 'No payments recorded yet.'
-}
-
-=====================================================
-      Thank you for your business with DealFlow360!
-=====================================================
-`;
-
-    const blob = new Blob([summaryContent], { type: 'text/plain;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
-    link.setAttribute('download', `Invoice_Summary_${invNum}.txt`);
+    link.setAttribute('download', `Invoice_${invNum}.pdf`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
 
-    toast.success(`Invoice summary downloaded for ${invNum}`);
+    toast.success(`Invoice PDF downloaded for ${invNum}`);
   };
 
   if (loading) {
