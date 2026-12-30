@@ -1,6 +1,6 @@
 /**
- * Minimal zero-dependency PDF-1.4 generator for client-side downloads.
- * Produces a valid single-page PDF using standard Helvetica & Helvetica-Bold fonts.
+ * Polished zero-dependency PDF-1.4 generator for client-side invoice downloads.
+ * Uses standard Helvetica / Helvetica-Bold with right-aligned numeric columns.
  */
 
 function escapePdfText(input: string): string {
@@ -9,6 +9,20 @@ function escapePdfText(input: string): string {
     .replace(/\(/g, "\\(")
     .replace(/\)/g, "\\)")
     .replace(/[^\x20-\x7E]/g, " ");
+}
+
+/** Approximate glyph width in Helvetica (points) for clean right-alignment. */
+function estimateTextWidth(str: string, fontSize: number, bold = false): number {
+  const scale = bold ? 1.05 : 1.0;
+  let units = 0;
+  for (const ch of str) {
+    if ("ilIj.,:;|!' ".includes(ch)) units += 0.27;
+    else if ("mwMW".includes(ch)) units += 0.82;
+    else if ("ABCDEFGHIJKLMNOPQRSTUVWXYZ".includes(ch)) units += 0.64;
+    else if ("0123456789$".includes(ch)) units += 0.56;
+    else units += 0.51;
+  }
+  return units * fontSize * scale;
 }
 
 export interface InvoicePdfData {
@@ -28,96 +42,177 @@ export interface InvoicePdfData {
   items?: Array<{ name: string; quantity: number; unitPrice: number; total: number }>;
 }
 
+const fmtCurrency = (n: number) =>
+  `$${Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
 export function generateInvoicePdfBlob(data: InvoicePdfData): Blob {
   const cmds: string[] = [];
+  const PAGE_W = 612;
+  const LEFT = 48;
+  const RIGHT = 564;
 
   const rect = (x: number, y: number, w: number, h: number, r: number, g: number, b: number) => {
     cmds.push(`${r} ${g} ${b} rg ${x} ${y} ${w} ${h} re f`);
   };
-  const line = (x1: number, y1: number, x2: number, y2: number, lw = 0.75) => {
-    cmds.push(`0.82 0.85 0.89 RG ${lw} w ${x1} ${y1} m ${x2} ${y2} l S`);
+  const strokeRect = (x: number, y: number, w: number, h: number, r = 0.84, g = 0.87, b = 0.91, lw = 0.75) => {
+    cmds.push(`${r} ${g} ${b} RG ${lw} w ${x} ${y} ${w} ${h} re S`);
   };
-  const text = (str: string, x: number, y: number, size = 10, bold = false, r = 0.08, g = 0.1, b = 0.14) => {
+  const hLine = (x1: number, x2: number, y: number, lw = 0.75, r = 0.84, g = 0.87, b = 0.91) => {
+    cmds.push(`${r} ${g} ${b} RG ${lw} w ${x1} ${y} m ${x2} ${y} l S`);
+  };
+  const text = (str: string, x: number, y: number, size = 10, bold = false, r = 0.09, g = 0.12, b = 0.17) => {
     const font = bold ? "/F2" : "/F1";
-    cmds.push(`BT ${font} ${size} Tf ${r} ${g} ${b} rg 1 0 0 1 ${x} ${y} Tm (${escapePdfText(str)}) Tj ET`);
+    cmds.push(`BT ${font} ${size} Tf ${r} ${g} ${b} rg 1 0 0 1 ${x.toFixed(2)} ${y.toFixed(2)} Tm (${escapePdfText(str)}) Tj ET`);
+  };
+  const textRight = (str: string, rightX: number, y: number, size = 10, bold = false, r = 0.09, g = 0.12, b = 0.17) => {
+    const w = estimateTextWidth(str, size, bold);
+    text(str, rightX - w, y, size, bold, r, g, b);
   };
 
-  // Page dimensions: US Letter 612 x 792
-  // Top banner
-  rect(0, 712, 612, 80, 0.07, 0.1, 0.18);
-  text("DealFlow360", 48, 750, 22, true, 1, 1, 1);
-  text("INVOICE SUMMARY", 48, 730, 10, false, 0.75, 0.82, 0.94);
-  text(data.invoiceNumber, 420, 750, 14, true, 1, 1, 1);
-  text(`STATUS: ${data.status}`, 420, 730, 10, true, 0.52, 0.88, 0.7);
+  // ── Header Banner ──────────────────────────────────────────────────────────
+  rect(0, 706, PAGE_W, 86, 0.06, 0.09, 0.16);
+  rect(0, 702, PAGE_W, 4, 0.15, 0.39, 0.92); // accent bar
+  text("DealFlow360", LEFT, 750, 22, true, 1, 1, 1);
+  text("COMMERCIAL INVOICE SUMMARY", LEFT, 728, 9, false, 0.72, 0.79, 0.91);
 
-  // Metadata grid
-  let y = 678;
-  text("BILLED TO", 48, y, 8, true, 0.42, 0.46, 0.53);
-  text("INVOICE DETAILS", 330, y, 8, true, 0.42, 0.46, 0.53);
-  y -= 16;
-  text(data.companyName, 48, y, 12, true);
-  text(`Issue Date: ${data.issueDate}`, 330, y, 10);
-  y -= 15;
-  text(`Order Ref: ${data.orderNumber}`, 48, y, 10, false, 0.3, 0.34, 0.4);
-  text(`Due Date: ${data.dueDate}`, 330, y, 10);
-  y -= 15;
-  text(`Quote Ref: ${data.quoteNumber}`, 48, y, 10, false, 0.3, 0.34, 0.4);
-  text(`Billing Type: ${data.type}`, 330, y, 10);
-  y -= 15;
-  text(`Sales Rep: ${data.salesRep}`, 48, y, 10, false, 0.3, 0.34, 0.4);
+  textRight(data.invoiceNumber, RIGHT, 750, 15, true, 1, 1, 1);
+  const statusColor: [number, number, number] =
+    data.status === "PAID"
+      ? [0.43, 0.9, 0.68]
+      : data.status === "OVERDUE"
+      ? [0.98, 0.55, 0.55]
+      : [0.98, 0.82, 0.43];
+  textRight(`STATUS: ${data.status}`, RIGHT, 728, 9.5, true, statusColor[0], statusColor[1], statusColor[2]);
 
-  y -= 24;
-  line(48, y, 564, y, 1);
+  // ── Metadata Section ───────────────────────────────────────────────────────
+  let y = 668;
+  text("BILLED TO", LEFT, y, 8, true, 0.43, 0.48, 0.56);
+  text("INVOICE DETAILS", 340, y, 8, true, 0.43, 0.48, 0.56);
+  y -= 17;
+  text(data.companyName, LEFT, y, 13, true);
+  text("Issue Date", 340, y, 9.5, false, 0.43, 0.48, 0.56);
+  textRight(data.issueDate, RIGHT, y, 9.5, true);
+  y -= 15;
+  text(`Order Ref: ${data.orderNumber}`, LEFT, y, 9.5, false, 0.32, 0.37, 0.45);
+  text("Due Date", 340, y, 9.5, false, 0.43, 0.48, 0.56);
+  textRight(data.dueDate, RIGHT, y, 9.5, true);
+  y -= 15;
+  text(`Quote Ref: ${data.quoteNumber}`, LEFT, y, 9.5, false, 0.32, 0.37, 0.45);
+  text("Billing Type", 340, y, 9.5, false, 0.43, 0.48, 0.56);
+  textRight(data.type, RIGHT, y, 9.5, true);
+  y -= 15;
+  text(`Account Exec: ${data.salesRep}`, LEFT, y, 9.5, false, 0.32, 0.37, 0.45);
 
-  // Line items table (if provided)
-  if (data.items && data.items.length > 0) {
-    y -= 22;
-    rect(48, y - 6, 516, 22, 0.95, 0.96, 0.98);
-    text("ITEM", 56, y, 9, true, 0.3, 0.34, 0.4);
-    text("QTY", 330, y, 9, true, 0.3, 0.34, 0.4);
-    text("UNIT PRICE", 390, y, 9, true, 0.3, 0.34, 0.4);
-    text("TOTAL", 495, y, 9, true, 0.3, 0.34, 0.4);
-    y -= 24;
-    for (const item of data.items.slice(0, 10)) {
-      text(item.name.slice(0, 44), 56, y, 10);
-      text(String(item.quantity), 336, y, 10);
-      text(`$${Number(item.unitPrice || 0).toLocaleString()}`, 390, y, 10);
-      text(`$${Number(item.total || 0).toLocaleString()}`, 495, y, 10, true);
-      y -= 18;
-      line(48, y + 6, 564, y + 6, 0.4);
-    }
-    y -= 10;
+  y -= 26;
+
+  // ── Line Items Table ───────────────────────────────────────────────────────
+  const items = data.items && data.items.length > 0 ? data.items.slice(0, 10) : [];
+  let lineSubtotal = 0;
+
+  if (items.length > 0) {
+    const headerH = 26;
+    const rowH = 24;
+    rect(LEFT, y - headerH + 6, RIGHT - LEFT, headerH, 0.94, 0.96, 0.98);
+    hLine(LEFT, RIGHT, y + 6, 0.75, 0.8, 0.84, 0.89);
+    hLine(LEFT, RIGHT, y - headerH + 6, 0.75, 0.8, 0.84, 0.89);
+
+    const headerBaseline = y - 10;
+    text("DESCRIPTION", LEFT + 10, headerBaseline, 8.5, true, 0.32, 0.37, 0.45);
+    textRight("QTY", 358, headerBaseline, 8.5, true, 0.32, 0.37, 0.45);
+    textRight("UNIT PRICE", 448, headerBaseline, 8.5, true, 0.32, 0.37, 0.45);
+    textRight("LINE TOTAL", RIGHT - 10, headerBaseline, 8.5, true, 0.32, 0.37, 0.45);
+
+    y -= headerH;
+    items.forEach((item, idx) => {
+      const rowTop = y + 6;
+      const rowBottom = rowTop - rowH;
+      if (idx % 2 === 1) {
+        rect(LEFT, rowBottom, RIGHT - LEFT, rowH, 0.985, 0.99, 0.995);
+      }
+      const baseline = rowBottom + 8.5;
+      const lineTotal = Number(item.total ?? item.quantity * item.unitPrice);
+      lineSubtotal += lineTotal;
+
+      text(item.name.slice(0, 46), LEFT + 10, baseline, 9.5, false, 0.12, 0.16, 0.22);
+      textRight(String(item.quantity), 358, baseline, 9.5, false, 0.25, 0.3, 0.38);
+      textRight(fmtCurrency(item.unitPrice), 448, baseline, 9.5, false, 0.25, 0.3, 0.38);
+      textRight(fmtCurrency(lineTotal), RIGHT - 10, baseline, 9.5, true, 0.09, 0.12, 0.17);
+
+      hLine(LEFT, RIGHT, rowBottom, 0.5, 0.88, 0.9, 0.93);
+      y -= rowH;
+    });
+    y -= 18;
   } else {
-    y -= 16;
+    hLine(LEFT, RIGHT, y, 0.75);
+    y -= 24;
   }
 
-  // Financial breakdown box
-  rect(330, y - 68, 234, 72, 0.96, 0.97, 0.99);
-  text("Total Invoice Amount", 344, y - 16, 10, false, 0.3, 0.34, 0.4);
-  text(`$${data.totalAmount.toLocaleString()}`, 490, y - 16, 10, true);
-  text("Amount Paid", 344, y - 34, 10, false, 0.3, 0.34, 0.4);
-  text(`$${data.amountPaid.toLocaleString()}`, 490, y - 34, 10, false, 0.08, 0.5, 0.25);
-  line(344, y - 44, 550, y - 44, 0.8);
-  text("Balance Due", 344, y - 59, 11, true);
-  text(`$${data.balanceDue.toLocaleString()}`, 490, y - 59, 11, true, data.balanceDue > 0 ? 0.72 : 0.08, data.balanceDue > 0 ? 0.14 : 0.5, 0.14);
+  // ── Totals Summary Box (flush right) ───────────────────────────────────────
+  const boxX = 326;
+  const boxW = RIGHT - boxX;
+  const hasTaxDiff = lineSubtotal > 0 && Math.abs(data.totalAmount - lineSubtotal) >= 1;
+  const boxH = hasTaxDiff ? 116 : 94;
+  const boxTop = y;
+  const boxBottom = boxTop - boxH;
 
-  // Payment history
-  y -= 108;
-  text("PAYMENT HISTORY", 48, y, 9, true, 0.42, 0.46, 0.53);
-  y -= 16;
+  rect(boxX, boxBottom, boxW, boxH, 0.96, 0.97, 0.99);
+  strokeRect(boxX, boxBottom, boxW, boxH, 0.84, 0.87, 0.91, 0.75);
+
+  let ty = boxTop - 20;
+  if (hasTaxDiff) {
+    text("Subtotal", boxX + 14, ty, 9.5, false, 0.35, 0.4, 0.48);
+    textRight(fmtCurrency(lineSubtotal), RIGHT - 14, ty, 9.5, false, 0.2, 0.24, 0.31);
+    ty -= 18;
+    const adj = data.totalAmount - lineSubtotal;
+    text(adj >= 0 ? "Tax & Fees" : "Discount Adjustment", boxX + 14, ty, 9.5, false, 0.35, 0.4, 0.48);
+    textRight(fmtCurrency(adj), RIGHT - 14, ty, 9.5, false, 0.2, 0.24, 0.31);
+    ty -= 18;
+  }
+
+  text("Total Invoice Amount", boxX + 14, ty, 9.5, false, 0.25, 0.3, 0.38);
+  textRight(fmtCurrency(data.totalAmount), RIGHT - 14, ty, 9.5, true, 0.09, 0.12, 0.17);
+  ty -= 18;
+
+  text("Amount Paid", boxX + 14, ty, 9.5, false, 0.25, 0.3, 0.38);
+  textRight(fmtCurrency(data.amountPaid), RIGHT - 14, ty, 9.5, true, 0.06, 0.52, 0.27);
+  ty -= 11;
+
+  hLine(boxX + 14, RIGHT - 14, ty, 0.8, 0.76, 0.8, 0.86);
+  ty -= 16;
+
+  text("Balance Due", boxX + 14, ty, 11, true, 0.09, 0.12, 0.17);
+  textRight(
+    fmtCurrency(data.balanceDue),
+    RIGHT - 14,
+    ty,
+    11,
+    true,
+    data.balanceDue > 0 ? 0.75 : 0.06,
+    data.balanceDue > 0 ? 0.14 : 0.52,
+    data.balanceDue > 0 ? 0.14 : 0.27
+  );
+
+  // ── Payment History ────────────────────────────────────────────────────────
+  let py = boxBottom - 36;
+  text("PAYMENT HISTORY", LEFT, py, 8.5, true, 0.43, 0.48, 0.56);
+  hLine(LEFT, RIGHT, py - 6, 0.6, 0.86, 0.88, 0.92);
+  py -= 22;
+
   if (!data.payments || data.payments.length === 0) {
-    text("No payments recorded yet.", 48, y, 10, false, 0.45, 0.48, 0.55);
+    text("No payments recorded yet.", LEFT, py, 9.5, false, 0.45, 0.5, 0.58);
   } else {
     for (const p of data.payments.slice(0, 6)) {
       const dt = new Date(p.recordedAt).toLocaleString();
-      text(`- Paid $${Number(p.amount).toLocaleString()} via ${p.method} on ${dt}`, 48, y, 10);
-      y -= 15;
+      text(`Paid ${fmtCurrency(p.amount)} via ${p.method.replace(/_/g, " ")}`, LEFT, py, 9.5, true, 0.15, 0.2, 0.27);
+      textRight(dt, RIGHT, py, 9, false, 0.43, 0.48, 0.56);
+      py -= 16;
     }
   }
 
-  // Footer
-  line(48, 62, 564, 62, 0.5);
-  text("Thank you for your business with DealFlow360! (Generated locally in interactive demo mode)", 48, 44, 8, false, 0.48, 0.52, 0.58);
+  // ── Footer ─────────────────────────────────────────────────────────────────
+  hLine(LEFT, RIGHT, 58, 0.6, 0.84, 0.87, 0.91);
+  text("Thank you for your business with DealFlow360!", LEFT, 40, 8.5, true, 0.28, 0.33, 0.41);
+  textRight("Generated locally in interactive portfolio demo mode", RIGHT, 40, 8, false, 0.5, 0.55, 0.62);
 
   const stream = cmds.join("\n");
   const objects: string[] = [

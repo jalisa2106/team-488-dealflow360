@@ -267,6 +267,134 @@ function hydrateSubscription(sub: any, db: ReturnType<typeof getDemoDb>) {
   };
 }
 
+function hydrateCustomer(c: any, db: ReturnType<typeof getDemoDb>) {
+  if (!c) return c;
+  const tierObj =
+    c.tier && typeof c.tier === "object"
+      ? c.tier
+      : db.customerTiers.find((t) => t.name === c.tier || t.id === c.tierId) || {
+          id: c.tierId || "tier_enterprise",
+          name: typeof c.tier === "string" ? c.tier : "ENTERPRISE",
+        };
+  return {
+    ...c,
+    active: c.active !== false,
+    tierId: tierObj.id,
+    tier: tierObj,
+    contactName: c.contactName || "Primary Contact",
+  };
+}
+
+function hydrateDiscountRule(r: any, db: ReturnType<typeof getDemoDb>) {
+  const customerTier =
+    r.customerTier && typeof r.customerTier === "object"
+      ? r.customerTier
+      : r.customerTierId
+      ? db.customerTiers.find((t) => t.id === r.customerTierId) || null
+      : r.tier && r.tier !== "ALL"
+      ? db.customerTiers.find((t) => t.name === r.tier) || { id: `tier_${r.tier.toLowerCase()}`, name: r.tier }
+      : null;
+
+  const category =
+    r.category && typeof r.category === "object"
+      ? r.category
+      : r.categoryId
+      ? db.productCategories.find((c) => c.id === r.categoryId) || null
+      : r.category && r.category !== "ALL"
+      ? db.productCategories.find((c) => c.name === r.category) || { id: "cat_custom", name: r.category }
+      : null;
+
+  return {
+    ...r,
+    customerTierId: customerTier?.id || null,
+    customerTier,
+    categoryId: category?.id || null,
+    category,
+    maxDiscountPercent: Number(r.maxDiscountPercent ?? r.maxDiscountPct ?? 10),
+    priority: Number(r.priority ?? 1),
+    active: r.active !== false,
+  };
+}
+
+function hydrateApprovalRule(r: any) {
+  const minRiskScore =
+    r.minRiskScore !== undefined
+      ? Number(r.minRiskScore)
+      : r.approverRole === "ADMIN"
+      ? 75
+      : r.approverRole === "FINANCE"
+      ? 55
+      : 30;
+  const maxRiskScore =
+    r.maxRiskScore !== undefined
+      ? r.maxRiskScore === null
+        ? null
+        : Number(r.maxRiskScore)
+      : r.approverRole === "ADMIN"
+      ? null
+      : r.approverRole === "FINANCE"
+      ? 74
+      : 54;
+  const requiredRoles =
+    typeof r.requiredRoles === "string" && r.requiredRoles.trim().length > 0
+      ? r.requiredRoles
+      : r.approverRole || "SALES_MANAGER";
+
+  return {
+    ...r,
+    minRiskScore,
+    maxRiskScore,
+    requiredRoles,
+    active: r.active !== false,
+  };
+}
+
+function hydrateUpsellRule(r: any, db: ReturnType<typeof getDemoDb>) {
+  const primaryId = r.productId || r.triggerProductId;
+  const suggestedId = r.suggestedProductId;
+  const primary = hydrateProduct(
+    r.product || db.products.find((p) => p.id === primaryId) || db.products[0],
+    db
+  );
+  const suggested = hydrateProduct(
+    r.suggestedProduct || db.products.find((p) => p.id === suggestedId) || db.products[1] || db.products[0],
+    db
+  );
+
+  return {
+    ...r,
+    productId: primary?.id || primaryId,
+    suggestedProductId: suggested?.id || suggestedId,
+    product: primary ? { id: primary.id, name: primary.name, sku: primary.sku } : { id: "", name: "Product", sku: "SKU" },
+    suggestedProduct: suggested
+      ? { id: suggested.id, name: suggested.name, sku: suggested.sku }
+      : { id: "", name: "Suggested Product", sku: "SKU" },
+    promotion: Boolean(r.promotion ?? r.isPromoted ?? (r.discountOfferPct ? r.discountOfferPct >= 10 : false)),
+    minMarginPercent: Number(r.minMarginPercent ?? r.minMarginPct ?? 0),
+    active: r.active !== false,
+  };
+}
+
+function hydrateWarehouse(w: any, db: ReturnType<typeof getDemoDb>) {
+  const rawInv = Array.isArray(w.inventories) && w.inventories.length > 0 ? w.inventories : w.inventory || [];
+  const inventories = rawInv.map((inv: any) => {
+    const prod = inv.product || db.products.find((p) => p.id === inv.productId) || db.products[0];
+    return {
+      product: prod
+        ? { id: prod.id, name: prod.name || inv.productName || "Product", sku: prod.sku || inv.sku || "SKU" }
+        : { id: inv.productId || "prod", name: inv.productName || "Product", sku: inv.sku || "SKU" },
+      quantityAvailable: Number(inv.quantityAvailable ?? inv.quantity ?? 0),
+    };
+  });
+  return {
+    ...w,
+    code: w.code || "WH-01",
+    shippingBaseCost: Number(w.shippingBaseCost ?? (w.id === "wh_east" ? 185 : 145)),
+    active: w.active !== false,
+    inventories,
+  };
+}
+
 function buildDealHealthResults(db: ReturnType<typeof getDemoDb>) {
   return db.quotes.map((rawQ: any) => {
     const q = hydrateQuote(rawQ, db);
@@ -394,10 +522,11 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
 
   // ── CUSTOMERS ──────────────────────────────────────────────────────────────
   if (path === "/api/customers" && method === "GET") {
-    return jsonRes({ success: true, data: db.customers, customers: db.customers });
+    const customers = db.customers.map((c) => hydrateCustomer(c, db));
+    return jsonRes({ success: true, data: customers, customers });
   }
   if (path === "/api/customers" && method === "POST") {
-    const created = { id: makeId("cust"), ...body, createdAt: new Date().toISOString() };
+    const created = hydrateCustomer({ id: makeId("cust"), active: true, ...body, createdAt: new Date().toISOString() }, db);
     db.customers.unshift(created);
     saveDemoDb(db);
     return jsonRes({ success: true, data: created, customer: created }, 201);
@@ -414,13 +543,15 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
     if (cust) {
       cust.portalInvited = true;
       const token = `invite-${cust.id}-${Date.now().toString(36)}`;
+      const inviteUrl = `${window.location.origin}/team-488-dealflow360/onboard/${token}/`;
       db.onboardInvites[token] = { token, companyName: cust.companyName, email: cust.email, valid: true };
       saveDemoDb(db);
       return jsonRes({
         success: true,
-        data: { token, inviteUrl: `#/onboard/${token}`, message: "Portal invite generated (demo mode)" },
+        inviteUrl,
         token,
         message: "Portal invite generated (demo mode)",
+        data: { token, inviteUrl, message: "Portal invite generated (demo mode)" },
       });
     }
     return jsonRes({ success: false, error: "Customer not found" }, 404);
@@ -951,13 +1082,20 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
   }
 
   // ── ADMIN RULES & WAREHOUSES ───────────────────────────────────────────────
-  const handleRuleCollection = (key: "discountRules" | "approvalRules" | "upsellRules", prefix: string, base: string) => {
-    if (path === base && method === "GET") return jsonRes({ success: true, data: db[key] });
+  const handleRuleCollection = (
+    key: "discountRules" | "approvalRules" | "upsellRules",
+    prefix: string,
+    base: string,
+    hydrateFn: (item: any) => any
+  ) => {
+    if (path === base && method === "GET") {
+      return jsonRes({ success: true, data: db[key].map(hydrateFn) });
+    }
     if (path === base && method === "POST") {
       const created = { id: makeId(prefix), active: true, ...body };
       db[key].unshift(created);
       saveDemoDb(db);
-      return jsonRes({ success: true, data: created }, 201);
+      return jsonRes({ success: true, data: hydrateFn(created) }, 201);
     }
     const m = path.match(new RegExp(`^${base.replace(/\//g, "\\/")}/([^/]+)$`));
     if (m) {
@@ -966,7 +1104,7 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
       if (method === "PATCH" || method === "PUT") {
         db[key][idx] = { ...db[key][idx], ...body };
         saveDemoDb(db);
-        return jsonRes({ success: true, data: db[key][idx] });
+        return jsonRes({ success: true, data: hydrateFn(db[key][idx]) });
       }
       if (method === "DELETE") {
         db[key].splice(idx, 1);
@@ -977,30 +1115,33 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
     return null;
   };
 
-  const drRes = handleRuleCollection("discountRules", "dr", "/api/admin/discount-rules");
+  const drRes = handleRuleCollection("discountRules", "dr", "/api/admin/discount-rules", (r) => hydrateDiscountRule(r, db));
   if (drRes) return drRes;
-  const arRes = handleRuleCollection("approvalRules", "ar", "/api/admin/approval-rules");
+  const arRes = handleRuleCollection("approvalRules", "ar", "/api/admin/approval-rules", hydrateApprovalRule);
   if (arRes) return arRes;
-  const urRes = handleRuleCollection("upsellRules", "ur", "/api/admin/upsell-rules");
+  const urRes = handleRuleCollection("upsellRules", "ur", "/api/admin/upsell-rules", (r) => hydrateUpsellRule(r, db));
   if (urRes) return urRes;
 
   if (path === "/api/warehouses" && method === "GET") {
-    return jsonRes({ success: true, data: db.warehouses, warehouses: db.warehouses });
+    const warehouses = db.warehouses.map((w) => hydrateWarehouse(w, db));
+    return jsonRes({ success: true, data: warehouses, warehouses });
   }
   if (path === "/api/warehouses" && method === "POST") {
-    const wh = { id: makeId("wh"), active: true, inventory: [], ...body };
+    const wh = { id: makeId("wh"), active: true, inventory: [], inventories: [], ...body };
     db.warehouses.unshift(wh);
     saveDemoDb(db);
-    return jsonRes({ success: true, data: wh }, 201);
+    return jsonRes({ success: true, data: hydrateWarehouse(wh, db) }, 201);
   }
   const whInvMatch = path.match(/^\/api\/warehouses\/([^/]+)\/inventory$/);
   if (whInvMatch && method === "POST") {
     const wh = db.warehouses.find((w) => w.id === whInvMatch[1]);
     if (!wh) return jsonRes({ success: false, error: "Warehouse not found" }, 404);
     const prod = db.products.find((p) => p.id === body.productId);
+    if (!Array.isArray(wh.inventory)) wh.inventory = [];
     const existing = wh.inventory.find((i: any) => i.productId === body.productId);
     if (existing) {
       existing.quantity = Number(body.quantity ?? existing.quantity);
+      existing.quantityAvailable = existing.quantity;
     } else {
       wh.inventory.push({
         id: makeId("wi"),
@@ -1009,11 +1150,13 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
         productName: prod?.name || "Product",
         sku: prod?.sku || "SKU",
         quantity: Number(body.quantity || 0),
+        quantityAvailable: Number(body.quantity || 0),
         reserved: 0,
       });
     }
+    wh.inventories = undefined; // force re-hydrate from updated inventory
     saveDemoDb(db);
-    return jsonRes({ success: true, data: wh });
+    return jsonRes({ success: true, data: hydrateWarehouse(wh, db) });
   }
   const whMatch = path.match(/^\/api\/warehouses\/([^/]+)$/);
   if (whMatch && (method === "PATCH" || method === "PUT")) {
@@ -1021,7 +1164,7 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
     if (!wh) return jsonRes({ success: false, error: "Warehouse not found" }, 404);
     Object.assign(wh, body);
     saveDemoDb(db);
-    return jsonRes({ success: true, data: wh });
+    return jsonRes({ success: true, data: hydrateWarehouse(wh, db) });
   }
 
   // ── ANALYTICS, DEAL HEALTH, REPORTS, AI EXPLAIN ───────────────────────────
@@ -1091,13 +1234,27 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
   // ── PORTAL & ONBOARD ───────────────────────────────────────────────────────
   if (path === "/api/portal/profile" && method === "GET") {
     const user = getDemoUser() || DEMO_USERS.CUSTOMER;
-    return jsonRes({ success: true, data: { ...user, companyName: "Acme Corp Global", phone: "+1-415-555-0142" }, user });
+    const cust = hydrateCustomer(db.customers.find((c) => c.portalUserId === user.id) || db.customers[0], db);
+    const customer = {
+      ...cust,
+      companyName: cust?.companyName || "Acme Corp Global",
+      contactName: cust?.contactName || user.name,
+      email: cust?.email || user.email,
+      phone: cust?.phone || "+1-415-555-0142",
+    };
+    return jsonRes({ success: true, customer, data: customer, user });
   }
   if (path === "/api/portal/profile" && (method === "PATCH" || method === "PUT")) {
     const user = getDemoUser() || DEMO_USERS.CUSTOMER;
+    const cust = db.customers.find((c) => c.portalUserId === user.id) || db.customers[0];
+    if (cust) {
+      if (body.contactName) cust.contactName = body.contactName;
+      if (body.email) cust.email = body.email;
+      saveDemoDb(db);
+    }
     const updated = { ...user, ...body };
     setDemoUser(updated);
-    return jsonRes({ success: true, data: updated, user: updated });
+    return jsonRes({ success: true, customer: cust, data: updated, user: updated });
   }
   if (path === "/api/portal/profile/password" && method === "POST") {
     return jsonRes({ success: true, message: "Password updated (demo mode)" });
@@ -1106,7 +1263,23 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
     const token = params.get("token");
     const raw = db.quotes.find((q) => q.portalToken === token || q.id === token) || db.quotes[0];
     const quote = hydrateQuote(raw, db);
-    return jsonRes({ success: true, data: quote, quote });
+    const lines = (quote.quoteLines || []).map((l: any, idx: number) => ({
+      id: l.id || `pl_${idx + 1}`,
+      productName: l.product?.name || l.name || "Product",
+      quantity: Number(l.quantity || 1),
+      unitPrice: Number(l.unitPrice || 0),
+      discountPercent: Number(l.discountPercent ?? l.discountPct ?? 0),
+      lineTotal: Number(l.total ?? Number(l.unitPrice || 0) * Number(l.quantity || 1) * (1 - Number(l.discountPercent ?? l.discountPct ?? 0) / 100)),
+    }));
+    return jsonRes({
+      id: quote.id,
+      quoteNumber: quote.quoteNumber,
+      status: quote.status,
+      customer: quote.customer?.companyName || "Acme Corp Global",
+      portalToken: quote.portalToken,
+      lines,
+      total: quote.total,
+    });
   }
   const portalConfirmMatch = path.match(/^\/api\/portal\/quotes\/([^/]+)\/confirm$/);
   if (portalConfirmMatch && method === "POST") {

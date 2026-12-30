@@ -28,7 +28,7 @@ export default function LoginPage() {
     setError('');
     setTimeout(() => {
       loginAsDemoRole(role);
-      const target = role === 'CUSTOMER' ? '/portal/quotation' : '/dashboard';
+      const target = role === 'CUSTOMER' ? '/portal/quotation?token=demo-acme-token-1001' : '/dashboard';
       router.push(target);
     }, 180);
   };

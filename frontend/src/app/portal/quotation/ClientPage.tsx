@@ -26,7 +26,7 @@ export default function CustomerPortalPageWrapper() {
 function CustomerPortalPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const token = searchParams.get('token') || '';
+  const token = searchParams.get('token') || 'demo-acme-token-1001';
   const quoteIdParam = searchParams.get('quoteId') || '';
 
   const [quote, setQuote] = useState<any>(null);
