@@ -1,3 +1,5 @@
+import { handleMockApiRequest } from "@/lib/demo/mock-fetch";
+
 export interface ApiErrorResponse {
   code: string;
   message: string;
@@ -24,9 +26,6 @@ export class ApiError extends Error {
   }
 }
 
-/**
- * Shared apiClient wrapper with credentials: "include", JSON parsing, and typed error responses.
- */
 export async function apiClient<T>(
   endpoint: string,
   options: RequestInit = {}
@@ -37,14 +36,16 @@ export async function apiClient<T>(
     "Content-Type": "application/json",
   };
 
-  const response = await fetch(url, {
+  const mergedOptions: RequestInit = {
     ...options,
-    credentials: "include",
     headers: {
       ...defaultHeaders,
       ...options.headers,
     },
-  });
+  };
+
+  const mockRes = await handleMockApiRequest(url, mergedOptions);
+  const response = mockRes ?? (await fetch(url, mergedOptions));
 
   const isJson = response.headers.get("content-type")?.includes("application/json");
   const data = isJson ? await response.json() : null;
@@ -53,19 +54,9 @@ export async function apiClient<T>(
     const errorMsg = data?.error?.message || data?.error || response.statusText || "Request failed";
     const errorCode = data?.error?.code || `HTTP_${response.status}`;
     const errorDetails = data?.error?.details || data?.details;
-
-    // Trigger global 401 handling if unauthorized in browser environment
-    if (response.status === 401 && typeof window !== "undefined") {
-      const isAuthPath = window.location.pathname.startsWith("/login") || window.location.pathname.startsWith("/portal");
-      if (!isAuthPath) {
-        window.location.href = `/login?callbackUrl=${encodeURIComponent(window.location.pathname)}`;
-      }
-    }
-
     throw new ApiError(errorMsg, response.status, errorCode, errorDetails);
   }
 
-  // Support both enveloped { success: true, data: ... } and direct JSON responses
   if (data && typeof data === "object" && "success" in data && "data" in data) {
     return data.data as T;
   }

@@ -2,20 +2,29 @@
 
 import React, { useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { installMockFetch } from "@/lib/demo/mock-fetch";
+import { DemoBanner } from "@/components/DemoBanner";
+
+if (typeof window !== "undefined") {
+  installMockFetch();
+}
 
 export function Providers({ children }: { children: React.ReactNode }) {
+  if (typeof window !== "undefined") {
+    installMockFetch();
+  }
+
   const [queryClient] = useState(
     () =>
       new QueryClient({
         defaultOptions: {
           queries: {
             retry: (failureCount, error: any) => {
-              // Never retry 401s or 403s
               if (error?.status === 401 || error?.status === 403) return false;
-              return failureCount < 2;
+              return failureCount < 1;
             },
             refetchOnWindowFocus: false,
-            staleTime: 1000 * 30, // 30 seconds
+            staleTime: 1000 * 30,
           },
         },
       })
@@ -23,6 +32,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
 
   return (
     <QueryClientProvider client={queryClient}>
+      <DemoBanner />
       {children}
     </QueryClientProvider>
   );

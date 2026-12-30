@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>DealFlow360 — Demo</title>
+    <script>
+      (function () {
+        var base = '/team-488-dealflow360';
+        var path = window.location.pathname;
+        if (!path.startsWith(base)) {
+          window.location.replace(base + '/login/');
+          return;
+        }
+        var rest = path.slice(base.length) + window.location.search;
+        window.location.replace(base + '/login/#' + rest);
+      })();
+    </script>
+  </head>
+  <body>
+    <p>Redirecting to DealFlow360 demo…</p>
+  </body>
+</html>

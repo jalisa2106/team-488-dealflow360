@@ -69,14 +69,28 @@ export default function ReportsPage() {
   const handleExport = async (type: 'pdf' | 'xls') => {
     setExporting(type);
     try {
-      const params = new URLSearchParams({ period });
-      if (repId) params.set('repId', repId);
-      if (status) params.set('status', status);
-      if (productId) params.set('productId', productId);
-      window.open(`/api/reports/export/${type}?${params}`, '_blank');
-      toast.success(`${type.toUpperCase()} export started`);
+      if (type === 'xls') {
+        const csv = [
+          'Metric,Value',
+          `Period,${period}`,
+          `Quotes Created,${summary?.quotesCreated ?? 0}`,
+          `Avg Approval Hours,${summary?.avgApprovalHours ?? 0}`,
+          `Top Upsold Product,"${summary?.topUpsoldProduct ?? ''}"`,
+        ].join('\n');
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `dealflow360-report-${period}.csv`;
+        a.click();
+        URL.revokeObjectURL(url);
+        toast.success('Report exported as CSV (demo mode)');
+      } else {
+        window.print();
+        toast.success('Opened print dialog for PDF export');
+      }
     } finally {
-      setTimeout(() => setExporting(null), 1000);
+      setTimeout(() => setExporting(null), 500);
     }
   };
 

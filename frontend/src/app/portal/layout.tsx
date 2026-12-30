@@ -1,22 +1,29 @@
-import { ReactNode } from "react";
-import Link from "next/link";
-import { getAuthSession } from "@/lib/auth/get-auth-session";
-import { redirect } from "next/navigation";
+'use client';
 
-export default async function PortalLayout({
+import { ReactNode, useEffect, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { getDemoUser, setDemoUser } from "@/lib/demo/demo-auth";
+import { DEMO_USERS, type User } from "@/lib/types";
+import { ToastProvider } from "@/components/Toast";
+
+export default function PortalLayout({
   children,
 }: {
   children: ReactNode;
 }) {
-  const session = await getAuthSession();
-  
-  if (!session) {
-    redirect("/auth/login");
-  }
+  const router = useRouter();
+  const [user, setUser] = useState<User | null>(null);
 
-  // The portal is only for CUSTOMER roles. 
-  // If an ADMIN or SALES_REP accesses it, it's fine for testing, but typically we want them in /dashboard.
-  // We'll allow it but you might redirect them in a real app.
+  useEffect(() => {
+    const active = getDemoUser();
+    setUser(active || DEMO_USERS.CUSTOMER);
+  }, []);
+
+  const handleSignOut = () => {
+    setDemoUser(null);
+    router.push("/login");
+  };
 
   return (
     <div className="portal-container" style={{ minHeight: "100vh", backgroundColor: "var(--surface-sunken)" }}>
@@ -26,7 +33,9 @@ export default async function PortalLayout({
         padding: "1rem 2rem",
         display: "flex",
         justifyContent: "space-between",
-        alignItems: "center"
+        alignItems: "center",
+        flexWrap: "wrap",
+        gap: "12px",
       }}>
         <div style={{ display: "flex", alignItems: "center", gap: "2rem" }}>
           <h2 style={{ margin: 0, fontWeight: 700, fontSize: "1.25rem", color: "var(--fg)" }}>DealFlow360 Portal</h2>
@@ -44,18 +53,18 @@ export default async function PortalLayout({
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: "1rem" }}>
           <span style={{ fontSize: "0.9rem", color: "var(--fg-muted)" }}>
-            Welcome, {session.name}
+            Welcome, {user?.name || "Demo Customer"}
           </span>
-          <form action="/api/auth/logout" method="POST">
-            <button type="submit" className="btn btn-secondary" style={{ padding: "6px 12px", fontSize: "12px" }}>
-              Sign Out
-            </button>
-          </form>
+          <button type="button" onClick={handleSignOut} className="btn btn-secondary" style={{ padding: "6px 12px", fontSize: "12px" }}>
+            Sign Out
+          </button>
         </div>
       </header>
 
       <main style={{ padding: "2rem", maxWidth: 1200, margin: "0 auto" }}>
-        {children}
+        <ToastProvider>
+          {children}
+        </ToastProvider>
       </main>
     </div>
   );
