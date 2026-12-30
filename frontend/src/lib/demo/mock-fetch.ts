@@ -589,6 +589,7 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
       saveDemoDb(db);
       const hydrated = hydrateQuote(quote, db);
       const approvalRequired = hydrated.discountPct >= 10;
+      const requiredRoles = hydrated.discountPct >= 15 ? ["SALES_MANAGER", "FINANCE"] : approvalRequired ? ["SALES_MANAGER"] : [];
       return jsonRes({
         approvalRequired,
         requiresApproval: approvalRequired,
@@ -598,6 +599,17 @@ export async function handleMockApiRequest(rawUrl: string, init?: RequestInit): 
         riskScore: hydrated.riskScore,
         riskLevel: hydrated.riskLevel,
         healthLevel: hydrated.healthLevel,
+        risk: {
+          score: hydrated.riskScore,
+          level: hydrated.riskLevel,
+        },
+        margin: {
+          quoteMarginPercent: hydrated.marginPct,
+        },
+        approval: {
+          approvalRequired,
+          requiredRoles,
+        },
         quote: hydrated,
         reasons: approvalRequired ? [`Discount (${hydrated.discountPct}%) requires manager approval`] : [],
       });

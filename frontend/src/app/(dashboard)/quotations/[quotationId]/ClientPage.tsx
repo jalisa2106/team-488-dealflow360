@@ -448,14 +448,14 @@ export default function QuotationDetailPage() {
             <input
               className="input"
               readOnly
-              value={`${typeof window !== 'undefined' ? window.location.origin : ''}/portal/quotation?token=${quote.portalToken}&quoteId=${quote.id}`}
+              value={`${typeof window !== 'undefined' ? window.location.origin : ''}/team-488-dealflow360/portal/quotation/?token=${quote.portalToken}&quoteId=${quote.id}`}
               style={{ flex: 1, fontSize: 12, color: 'var(--fg-muted)' }}
             />
             <button
               className={`btn ${copySuccess ? 'btn-success' : 'btn-secondary'}`}
               style={{ whiteSpace: 'nowrap', fontSize: 12 }}
               onClick={() => {
-                const link = `${window.location.origin}/portal/quotation?token=${quote.portalToken}&quoteId=${quote.id}`;
+                const link = `${window.location.origin}/team-488-dealflow360/portal/quotation/?token=${quote.portalToken}&quoteId=${quote.id}`;
                 navigator.clipboard.writeText(link).then(() => {
                   setCopySuccess(true);
                   setPortalLink(link);
