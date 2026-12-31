@@ -175,6 +175,8 @@ Dealflow360 is proudly built by **Team 488**.
 
 **Languages:** TypeScript 92.8% · TSQL 4.7% · CSS 2.3% · JavaScript 0.2%
 
+**Live demo:** https://jalisa2106.github.io/team-488-dealflow360/
+
 ### Latest commits
 
 | Commit | Message | Author | Date |
@@ -190,5 +192,5 @@ Dealflow360 is proudly built by **Team 488**.
 | [`b705004`](https://github.com/jalisa2106/team-488-dealflow360/commit/b70500429227658972664684fa9e4692196b2094) | feat: complete subscription fixes, invoices bulk actions and toolbar sta | Swayam Patel | 2026-09-06 |
 | [`f8a0106`](https://github.com/jalisa2106/team-488-dealflow360/commit/f8a010608a76ee808900aafacde5dd0669579b3a) | feat: implemented portal customer profile & password update APIs; feat:  | Swayam Patel | 2026-09-06 |
 
-<sub>Tracker last ran: 27 Dec 2026, 04:29 PM IST</sub>
+<sub>Tracker last ran: 31 Dec 2026, 05:59 PM IST</sub>
 <!--TRACKER_END-->
